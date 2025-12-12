@@ -1,3 +1,0 @@
-com.sportcam.live.test
-style WhiteBackgroundDialogTheme
-style WhiteBackgroundTheme
