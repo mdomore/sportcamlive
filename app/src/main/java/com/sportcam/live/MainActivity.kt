@@ -43,6 +43,7 @@ class MainActivity : AppCompatActivity() {
 
     private var videoCapture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null
+    private var cameraProvider: ProcessCameraProvider? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -102,15 +103,58 @@ class MainActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        // Stop recording if active before configuration change
-        if (recording != null) {
-            stopRecording()
+        
+        try {
+            // Stop recording if active before configuration change
+            if (recording != null) {
+                stopRecording()
+            }
+            
+            // Unbind camera before recreating views
+            cameraProvider?.unbindAll()
+            cameraProvider = null
+            videoCapture = null
+            
+            // Recreate binding with new layout
+            binding = ActivityMainBinding.inflate(layoutInflater)
+            setContentView(binding.root)
+            
+            // Re-initialize UI
+            setupUI()
+            
+            // Ensure scoreboard is visible and on top
+            binding.scoreboardOverlay.root.visibility = View.VISIBLE
+            binding.scoreboardOverlay.root.bringToFront()
+            
+            // Re-initialize scoreboard values
+            binding.scoreboardOverlay.root.post {
+                binding.scoreboardOverlay.teamAName.text = viewModel.teamAName.value ?: "Team A"
+                binding.scoreboardOverlay.teamBName.text = viewModel.teamBName.value ?: "Team B"
+                binding.scoreboardOverlay.teamAScore.text = (viewModel.teamAScore.value ?: 0).toString()
+                binding.scoreboardOverlay.teamBScore.text = (viewModel.teamBScore.value ?: 0).toString()
+                binding.scoreboardOverlay.timerText.text = viewModel.timerText.value ?: "00:00"
+                
+                // Make sure text is visible
+                binding.scoreboardOverlay.teamAName.visibility = View.VISIBLE
+                binding.scoreboardOverlay.teamBName.visibility = View.VISIBLE
+                binding.scoreboardOverlay.teamAScore.visibility = View.VISIBLE
+                binding.scoreboardOverlay.teamBScore.visibility = View.VISIBLE
+            }
+            
+            // Re-observe view model (observers are automatically cleaned up when activity is destroyed)
+            observeViewModel()
+            
+            // Re-start the camera to bind to the new PreviewView with overlay
+            if (allPermissionsGranted()) {
+                startCamera()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error during configuration change", e)
+            // If something goes wrong, try to recover
+            if (allPermissionsGranted()) {
+                startCamera()
+            }
         }
-        binding = ActivityMainBinding.inflate(layoutInflater)
-        setContentView(binding.root)
-        setupUI()
-        observeViewModel()
-        startCamera() // Re-start the camera to bind to the new PreviewView with overlay
     }
 
     private fun setupUI() {
@@ -229,7 +273,8 @@ class MainActivity : AppCompatActivity() {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
 
         cameraProviderFuture.addListener({
-            val cameraProvider: ProcessCameraProvider = cameraProviderFuture.get()
+            val cameraProviderInstance: ProcessCameraProvider = cameraProviderFuture.get()
+            cameraProvider = cameraProviderInstance
 
             val preview = Preview.Builder()
                 .build()
@@ -303,8 +348,8 @@ class MainActivity : AppCompatActivity() {
             val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
 
             try {
-                cameraProvider.unbindAll()
-                cameraProvider.bindToLifecycle(this, cameraSelector, useCaseGroup)
+                cameraProviderInstance.unbindAll()
+                cameraProviderInstance.bindToLifecycle(this, cameraSelector, useCaseGroup)
             } catch (exc: Exception) {
                 Log.e(TAG, "Use case binding failed", exc)
             }
@@ -325,6 +370,21 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Permissions not granted", Toast.LENGTH_SHORT).show()
                 finish()
             }
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        // Clean up camera resources
+        try {
+            if (recording != null) {
+                stopRecording()
+            }
+            cameraProvider?.unbindAll()
+            cameraProvider = null
+            videoCapture = null
+        } catch (e: Exception) {
+            Log.e(TAG, "Error cleaning up camera resources", e)
         }
     }
 
