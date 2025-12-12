@@ -1,0 +1,344 @@
+package com.sportcam.live
+
+import android.Manifest
+import android.content.ContentValues
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import java.util.concurrent.Executor
+import android.provider.MediaStore
+import android.util.Log
+import android.view.View
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.effects.OverlayEffect
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.core.util.Consumer
+import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import com.sportcam.live.databinding.ActivityMainBinding
+import com.sportcam.live.model.SportType
+import com.sportcam.live.ui.ScoreboardViewModel
+import java.text.SimpleDateFormat
+import java.util.Locale
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityMainBinding
+    private val viewModel = ScoreboardViewModel()
+
+    private var videoCapture: VideoCapture<Recorder>? = null
+    private var recording: Recording? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        val sport = intent.getStringExtra("sport")
+        val teamAName = intent.getStringExtra("teamAName")
+        val teamBName = intent.getStringExtra("teamBName")
+        val teamALogoUri = intent.getStringExtra("teamALogoUri")?.let { Uri.parse(it) }
+        val teamBLogoUri = intent.getStringExtra("teamBLogoUri")?.let { Uri.parse(it) }
+        val recordLocally = intent.getBooleanExtra("recordLocally", false)
+        val streamLive = intent.getBooleanExtra("streamLive", false)
+
+        viewModel.setSport(SportType.values().find { it.displayName == sport } ?: SportType.SOCCER)
+        viewModel.setTeamAName(teamAName ?: "Team A")
+        viewModel.setTeamBName(teamBName ?: "Team B")
+        viewModel.setTeamALogo(teamALogoUri)
+        viewModel.setTeamBLogo(teamBLogoUri)
+        viewModel.setOutputOptions(recordLocally, streamLive)
+
+        if (allPermissionsGranted()) {
+            startCamera()
+        } else {
+            ActivityCompat.requestPermissions(this, REQUIRED_PERMISSIONS, REQUEST_CODE_PERMISSIONS)
+        }
+
+        setupUI()
+        
+        // Ensure scoreboard is visible and on top
+        binding.scoreboardOverlay.root.visibility = View.VISIBLE
+        binding.scoreboardOverlay.root.bringToFront()
+        
+        // Set initial values immediately (before LiveData observers fire)
+        val teamANameValue = teamAName ?: "Team A"
+        val teamBNameValue = teamBName ?: "Team B"
+        
+        // Force layout and measurement before setting text
+        binding.scoreboardOverlay.root.post {
+            binding.scoreboardOverlay.teamAName.text = teamANameValue
+            binding.scoreboardOverlay.teamBName.text = teamBNameValue
+            binding.scoreboardOverlay.teamAScore.text = "0"
+            binding.scoreboardOverlay.teamBScore.text = "0"
+            binding.scoreboardOverlay.timerText.text = "00:00"
+            
+            // Make sure text is visible
+            binding.scoreboardOverlay.teamAName.visibility = View.VISIBLE
+            binding.scoreboardOverlay.teamBName.visibility = View.VISIBLE
+            binding.scoreboardOverlay.teamAScore.visibility = View.VISIBLE
+            binding.scoreboardOverlay.teamBScore.visibility = View.VISIBLE
+            
+            Log.d(TAG, "Scoreboard initialized - Team A: $teamANameValue, Team B: $teamBNameValue")
+        }
+        
+        observeViewModel()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Stop recording if active before configuration change
+        if (recording != null) {
+            stopRecording()
+        }
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+        setupUI()
+        observeViewModel()
+        startCamera() // Re-start the camera to bind to the new PreviewView with overlay
+    }
+
+    private fun setupUI() {
+        binding.controlPanel.teamAIncrement.setOnClickListener { viewModel.incrementTeamA() }
+        binding.controlPanel.teamADecrement.setOnClickListener { viewModel.decrementTeamA() }
+        binding.controlPanel.teamBIncrement.setOnClickListener { viewModel.incrementTeamB() }
+        binding.controlPanel.teamBDecrement.setOnClickListener { viewModel.decrementTeamB() }
+
+        binding.controlPanel.timerStartPause.setOnClickListener { viewModel.toggleTimer() }
+        binding.controlPanel.timerReset.setOnClickListener { viewModel.resetTimer() }
+
+        binding.controlPanel.streamButton.setOnClickListener {
+            if (recording != null) {
+                stopRecording()
+            } else {
+                startRecording()
+            }
+        }
+    }
+
+    private fun startRecording() {
+        val videoCapture = this.videoCapture ?: return
+
+        val name = SimpleDateFormat(FILENAME_FORMAT, Locale.US).format(System.currentTimeMillis())
+        val contentValues = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT > Build.VERSION_CODES.P) {
+                put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/SportCamLive")
+            }
+        }
+
+        val mediaStoreOutputOptions = MediaStoreOutputOptions
+            .Builder(contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+            .setContentValues(contentValues)
+            .build()
+
+        recording = videoCapture.output
+            .prepareRecording(this, mediaStoreOutputOptions)
+            .start(ContextCompat.getMainExecutor(this)) { recordEvent ->
+                when (recordEvent) {
+                    is VideoRecordEvent.Start -> {
+                        viewModel.startStream() // To update button state
+                    }
+                    is VideoRecordEvent.Finalize -> {
+                        if (!recordEvent.hasError()) {
+                            val msg = "Video saved: ${recordEvent.outputResults.outputUri}"
+                            Toast.makeText(baseContext, msg, Toast.LENGTH_SHORT).show()
+                            Log.d(TAG, msg)
+                        } else {
+                            Log.e(TAG, "Video capture ends with error: ${recordEvent.error}")
+                        }
+                        recording = null
+                        viewModel.stopStream()
+                    }
+                }
+            }
+    }
+
+    private fun stopRecording() {
+        recording?.stop()
+        recording = null
+    }
+
+    private fun observeViewModel() {
+        viewModel.teamAScore.observe(this) { score ->
+            binding.scoreboardOverlay.teamAScore.text = score.toString()
+            binding.scoreboardOverlay.teamAScore.visibility = View.VISIBLE
+            Log.d(TAG, "Team A score updated: $score")
+        }
+        viewModel.teamBScore.observe(this) { score ->
+            binding.scoreboardOverlay.teamBScore.text = score.toString()
+            binding.scoreboardOverlay.teamBScore.visibility = View.VISIBLE
+            Log.d(TAG, "Team B score updated: $score")
+        }
+        viewModel.timerText.observe(this) { 
+            binding.scoreboardOverlay.timerText.text = it
+            binding.scoreboardOverlay.timerText.visibility = View.VISIBLE
+        }
+        viewModel.isTimerRunning.observe(this) { 
+            binding.controlPanel.timerStartPause.text = if (it) "Pause" else "Start" 
+        }
+        viewModel.teamAName.observe(this) { name ->
+            binding.scoreboardOverlay.teamAName.text = name
+            binding.scoreboardOverlay.teamAName.visibility = View.VISIBLE
+            Log.d(TAG, "Team A name updated: $name")
+        }
+        viewModel.teamBName.observe(this) { name ->
+            binding.scoreboardOverlay.teamBName.text = name
+            binding.scoreboardOverlay.teamBName.visibility = View.VISIBLE
+            Log.d(TAG, "Team B name updated: $name")
+        }
+        viewModel.teamALogoUri.observe(this) { uri ->
+            uri?.let { 
+                binding.scoreboardOverlay.teamALogo.setImageURI(it)
+            }
+        }
+        viewModel.teamBLogoUri.observe(this) { uri ->
+            uri?.let { 
+                binding.scoreboardOverlay.teamBLogo.setImageURI(it)
+            }
+        }
+
+        viewModel.isStreaming.observe(this) {
+            val text = when {
+                it && viewModel.recordLocally.value == true && viewModel.streamLive.value == true -> "Stop Recording and Streaming"
+                it && viewModel.recordLocally.value == true -> "Stop Recording"
+                it && viewModel.streamLive.value == true -> "Stop Streaming"
+                else -> "Start"
+            }
+            binding.controlPanel.streamButton.text = text
+        }
+    }
+
+    private fun startCamera() {
+        val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
+
+        cameraProviderFuture.addListener({
+            val cameraProvider: ProcessCameraProvider = cameraProviderFuture.get()
+
+            val preview = Preview.Builder()
+                .build()
+                .also {
+                    it.setSurfaceProvider(binding.cameraPreview.surfaceProvider)
+                }
+
+            val recorder = Recorder.Builder().build()
+            val videoCaptureInstance = VideoCapture.withOutput(recorder)
+            videoCapture = videoCaptureInstance
+
+            // Create overlay effect for the scoreboard on video recording
+            val scoreboardView = binding.scoreboardOverlay.root
+            val overlayHandler = Handler(Looper.getMainLooper())
+            
+            // VIDEO_CAPTURE = 2 (CameraEffect constant value)
+            // Create OverlayEffect using Java helper to avoid Kotlin/Java interop issues
+            val errorConsumer = Consumer<Throwable> { error ->
+                Log.e(TAG, "Overlay effect error", error)
+            }
+            val overlayEffect = OverlayEffectHelper.create(
+                2, // targets: VIDEO_CAPTURE
+                1, // queueDepth  
+                overlayHandler, // handler
+                errorConsumer // errorListener
+            )
+            
+            // Set up drawing listener to composite the scoreboard onto video frames
+            overlayEffect.setOnDrawListener { frame ->
+                try {
+                    val canvas = frame.overlayCanvas
+                    if (canvas != null) {
+                        // Ensure the scoreboard view is measured
+                        scoreboardView.measure(
+                            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+                        )
+                        scoreboardView.layout(0, 0, scoreboardView.measuredWidth, scoreboardView.measuredHeight)
+                        
+                        if (scoreboardView.width > 0 && scoreboardView.height > 0) {
+                            // Capture the scoreboard view as a bitmap
+                            val bitmap = Bitmap.createBitmap(
+                                scoreboardView.width,
+                                scoreboardView.height,
+                                Bitmap.Config.ARGB_8888
+                            )
+                            val viewCanvas = Canvas(bitmap)
+                            scoreboardView.draw(viewCanvas)
+                            
+                            // Draw the bitmap onto the video frame canvas at top-left position
+                            // Position: 16dp margin from top and left (convert to pixels)
+                            val marginPx = (16 * resources.displayMetrics.density).toInt()
+                            canvas.drawBitmap(bitmap, marginPx.toFloat(), marginPx.toFloat(), null)
+                            bitmap.recycle()
+                        }
+                    }
+                    true
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error drawing overlay", e)
+                    false
+                }
+            }
+
+            // Create UseCaseGroup with the overlay effect
+            val useCaseGroup = UseCaseGroup.Builder()
+                .addUseCase(preview)
+                .addUseCase(videoCaptureInstance)
+                .addEffect(overlayEffect)
+                .build()
+
+            val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
+
+            try {
+                cameraProvider.unbindAll()
+                cameraProvider.bindToLifecycle(this, cameraSelector, useCaseGroup)
+            } catch (exc: Exception) {
+                Log.e(TAG, "Use case binding failed", exc)
+            }
+
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun allPermissionsGranted() = REQUIRED_PERMISSIONS.all {
+        ContextCompat.checkSelfPermission(baseContext, it) == PackageManager.PERMISSION_GRANTED
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_CODE_PERMISSIONS) {
+            if (allPermissionsGranted()) {
+                startCamera()
+            } else {
+                Toast.makeText(this, "Permissions not granted", Toast.LENGTH_SHORT).show()
+                finish()
+            }
+        }
+    }
+
+    companion object {
+        private const val TAG = "MainActivity"
+        private const val FILENAME_FORMAT = "yyyy-MM-dd-HH-mm-ss-SSS"
+        private const val REQUEST_CODE_PERMISSIONS = 10
+        private val REQUIRED_PERMISSIONS = mutableListOf(
+            Manifest.permission.CAMERA,
+            Manifest.permission.RECORD_AUDIO
+        ).apply {
+            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+                add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            }
+        }.toTypedArray()
+    }
+}

@@ -1,0 +1,34 @@
+[
+    {
+        "merged": "com.sportcam.live.app-mergeDebugResources-45:/layout/scoreboard_overlay.xml",
+        "source": "com.sportcam.live.app-main-48:/layout/scoreboard_overlay.xml"
+    },
+    {
+        "merged": "com.sportcam.live.app-mergeDebugResources-45:/layout/fragment_output_selection.xml",
+        "source": "com.sportcam.live.app-main-48:/layout/fragment_output_selection.xml"
+    },
+    {
+        "merged": "com.sportcam.live.app-mergeDebugResources-45:/layout/fragment_sport_selection.xml",
+        "source": "com.sportcam.live.app-main-48:/layout/fragment_sport_selection.xml"
+    },
+    {
+        "merged": "com.sportcam.live.app-mergeDebugResources-45:/layout/activity_match_setup.xml",
+        "source": "com.sportcam.live.app-main-48:/layout/activity_match_setup.xml"
+    },
+    {
+        "merged": "com.sportcam.live.app-mergeDebugResources-45:/layout/fragment_team_setup.xml",
+        "source": "com.sportcam.live.app-main-48:/layout/fragment_team_setup.xml"
+    },
+    {
+        "merged": "com.sportcam.live.app-mergeDebugResources-45:/layout/dialog_stream_settings.xml",
+        "source": "com.sportcam.live.app-main-48:/layout/dialog_stream_settings.xml"
+    },
+    {
+        "merged": "com.sportcam.live.app-mergeDebugResources-45:/layout/activity_main.xml",
+        "source": "com.sportcam.live.app-main-48:/layout/activity_main.xml"
+    },
+    {
+        "merged": "com.sportcam.live.app-mergeDebugResources-45:/layout/control_panel.xml",
+        "source": "com.sportcam.live.app-main-48:/layout/control_panel.xml"
+    }
+]
