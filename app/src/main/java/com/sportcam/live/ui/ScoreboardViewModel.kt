@@ -57,13 +57,36 @@ class ScoreboardViewModel : ViewModel() {
     private val _isStreaming = MutableLiveData(false)
     val isStreaming: LiveData<Boolean> = _isStreaming
 
+    // Camera settings
+    private val _useFrontCamera = MutableLiveData(false)
+    val useFrontCamera: LiveData<Boolean> = _useFrontCamera
+
+    // Video quality settings
+    enum class VideoQuality(val displayName: String) {
+        SD("SD (480p)"),
+        HD("HD (720p)"),
+        FHD("FHD (1080p)"),
+        UHD("UHD (4K)")
+    }
+    
+    private val _videoQuality = MutableLiveData(VideoQuality.FHD)
+    val videoQuality: LiveData<VideoQuality> = _videoQuality
+
+    fun setUseFrontCamera(useFront: Boolean) {
+        _useFrontCamera.value = useFront
+    }
+
+    fun setVideoQuality(quality: VideoQuality) {
+        _videoQuality.value = quality
+    }
+
     fun setSport(sport: SportType) {
         pauseTimer()
         _sport.value = sport
         if (sport == SportType.SOCCER) {
             timeRemaining = 0 // Start from 00:00 for soccer
         } else {
-            timeRemaining = sport.timerDuration
+        timeRemaining = sport.timerDuration
         }
         updateTimerText()
     }
@@ -148,16 +171,16 @@ class ScoreboardViewModel : ViewModel() {
         } else {
             // Count down timer for other sports
             countDownTimer = object : CountDownTimer(timeRemaining, 1000) {
-                override fun onTick(millisUntilFinished: Long) {
-                    timeRemaining = millisUntilFinished
-                    updateTimerText()
-                }
+            override fun onTick(millisUntilFinished: Long) {
+                timeRemaining = millisUntilFinished
+                updateTimerText()
+            }
 
-                override fun onFinish() {
-                    _isTimerRunning.value = false
-                    // Handle timer finish (e.g., end of period)
-                }
-            }.start()
+            override fun onFinish() {
+                _isTimerRunning.value = false
+                // Handle timer finish (e.g., end of period)
+            }
+        }.start()
         }
     }
 

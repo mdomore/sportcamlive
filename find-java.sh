@@ -41,3 +41,4 @@ echo "To use one of these, add to ~/.zshrc:"
 echo "export JAVA_HOME=\"/path/to/java\""
 
 
+

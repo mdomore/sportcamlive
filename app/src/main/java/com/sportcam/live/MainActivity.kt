@@ -2,6 +2,7 @@ package com.sportcam.live
 
 import android.Manifest
 import android.content.ContentValues
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -16,6 +17,7 @@ import android.provider.MediaStore
 import android.util.Log
 import android.view.View
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
@@ -24,6 +26,8 @@ import androidx.camera.effects.OverlayEffect
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.util.Consumer
 import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
 import androidx.camera.video.Recorder
 import androidx.camera.video.Recording
 import androidx.camera.video.VideoCapture
@@ -48,6 +52,33 @@ class MainActivity : AppCompatActivity() {
     // Cached dimensions for overlay drawing (position is fixed at top-left)
     private var overlayWidth: Int = 0
     private var overlayHeight: Int = 0
+
+    // Settings launcher
+    private val settingsLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            val data = result.data
+            val useFrontCamera = data?.getBooleanExtra("useFrontCamera", false) ?: false
+            val videoQualityOrdinal = data?.getIntExtra("videoQuality", ScoreboardViewModel.VideoQuality.FHD.ordinal)
+                ?: ScoreboardViewModel.VideoQuality.FHD.ordinal
+            val videoQuality = ScoreboardViewModel.VideoQuality.values().getOrNull(videoQualityOrdinal)
+                ?: ScoreboardViewModel.VideoQuality.FHD
+            val resetTimer = data?.getBooleanExtra("resetTimer", false) ?: false
+
+            // Update settings
+            viewModel.setUseFrontCamera(useFrontCamera)
+            viewModel.setVideoQuality(videoQuality)
+
+            // Reset timer if requested
+            if (resetTimer) {
+                viewModel.resetTimer()
+            }
+
+            // Restart camera with new settings
+            restartCamera()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -93,9 +124,12 @@ class MainActivity : AppCompatActivity() {
             binding.scoreboardOverlay.teamBScore.text = "0"
             binding.scoreboardOverlay.timerText.text = "00:00"
             
-            // Update control panel labels
-            binding.controlPanel.teamALabel.text = teamANameValue
-            binding.controlPanel.teamBLabel.text = teamBNameValue
+            // Update control panel labels - full name in portrait, truncate to 10 chars in landscape
+            val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            val displayTeamA = if (isLandscape && teamANameValue.length > 10) teamANameValue.substring(0, 10) else teamANameValue
+            val displayTeamB = if (isLandscape && teamBNameValue.length > 10) teamBNameValue.substring(0, 10) else teamBNameValue
+            binding.controlPanel.teamALabel.text = displayTeamA
+            binding.controlPanel.teamBLabel.text = displayTeamB
             
             // Make sure text is visible
             binding.scoreboardOverlay.teamAName.visibility = View.VISIBLE
@@ -149,9 +183,11 @@ class MainActivity : AppCompatActivity() {
                 binding.scoreboardOverlay.teamBScore.text = (viewModel.teamBScore.value ?: 0).toString()
                 binding.scoreboardOverlay.timerText.text = viewModel.timerText.value ?: "00:00"
                 
-                // Update control panel labels
-                binding.controlPanel.teamALabel.text = teamANameValue
-                binding.controlPanel.teamBLabel.text = teamBNameValue
+                // Update control panel labels - truncate to first 4 characters
+                val truncatedTeamA = if (teamANameValue.length > 4) teamANameValue.substring(0, 4) else teamANameValue
+                val truncatedTeamB = if (teamBNameValue.length > 4) teamBNameValue.substring(0, 4) else teamBNameValue
+                binding.controlPanel.teamALabel.text = truncatedTeamA
+                binding.controlPanel.teamBLabel.text = truncatedTeamB
                 
                 // Make sure text is visible
                 binding.scoreboardOverlay.teamAName.visibility = View.VISIBLE
@@ -183,8 +219,6 @@ class MainActivity : AppCompatActivity() {
         binding.controlPanel.teamBDecrement.setOnClickListener { viewModel.decrementTeamB() }
 
         binding.controlPanel.timerStartPause.setOnClickListener { viewModel.toggleTimer() }
-        binding.controlPanel.timerReset.setOnClickListener { viewModel.resetTimer() }
-
         binding.controlPanel.streamButton.setOnClickListener {
             if (recording != null) {
                 stopRecording()
@@ -192,6 +226,46 @@ class MainActivity : AppCompatActivity() {
                 startRecording()
             }
         }
+
+        // Settings link (bottom right)
+        binding.settingsLink.setOnClickListener {
+            openSettings()
+        }
+        
+        // Initialize recording indicator
+        updateRecordingIndicator()
+    }
+
+    private fun openSettings() {
+        val intent = Intent(this, SettingsActivity::class.java).apply {
+            putExtra("useFrontCamera", viewModel.useFrontCamera.value ?: false)
+            putExtra("videoQuality", viewModel.videoQuality.value?.ordinal ?: ScoreboardViewModel.VideoQuality.FHD.ordinal)
+        }
+        settingsLauncher.launch(intent)
+    }
+
+    private fun restartCamera() {
+        if (recording != null) {
+            stopRecording()
+        }
+        cameraProvider?.unbindAll()
+        videoCapture = null
+        if (allPermissionsGranted()) {
+            startCamera()
+        }
+    }
+
+    private fun updateRecordingIndicator() {
+        val isRecording = viewModel.isStreaming.value == true && viewModel.recordLocally.value == true
+        val drawableRes = if (isRecording) {
+            R.drawable.recording_indicator_square
+        } else {
+            R.drawable.recording_indicator_dot
+        }
+        // Use setCompoundDrawablesWithIntrinsicBounds for better compatibility
+        binding.controlPanel.streamButton.setCompoundDrawablesWithIntrinsicBounds(
+            drawableRes, 0, 0, 0
+        )
     }
 
     private fun startRecording() {
@@ -255,20 +329,24 @@ class MainActivity : AppCompatActivity() {
             binding.scoreboardOverlay.timerText.visibility = View.VISIBLE
         }
         viewModel.isTimerRunning.observe(this) { 
-            binding.controlPanel.timerStartPause.text = if (it) "Pause" else "Start" 
+            binding.controlPanel.timerStartPause.text = if (it) "Timer Pause" else "Timer Start" 
         }
         viewModel.teamAName.observe(this) { name ->
             binding.scoreboardOverlay.teamAName.text = name
             binding.scoreboardOverlay.teamAName.visibility = View.VISIBLE
-            // Update control panel label
-            binding.controlPanel.teamALabel.text = name
+            // Update control panel label - full name in portrait, truncate to 10 chars in landscape
+            val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            val displayName = if (isLandscape && name.length > 10) name.substring(0, 10) else name
+            binding.controlPanel.teamALabel.text = displayName
             Log.d(TAG, "Team A name updated: $name")
         }
         viewModel.teamBName.observe(this) { name ->
             binding.scoreboardOverlay.teamBName.text = name
             binding.scoreboardOverlay.teamBName.visibility = View.VISIBLE
-            // Update control panel label
-            binding.controlPanel.teamBLabel.text = name
+            // Update control panel label - full name in portrait, truncate to 10 chars in landscape
+            val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            val displayName = if (isLandscape && name.length > 10) name.substring(0, 10) else name
+            binding.controlPanel.teamBLabel.text = displayName
             Log.d(TAG, "Team B name updated: $name")
         }
         viewModel.teamALogoUri.observe(this) { uri ->
@@ -283,13 +361,17 @@ class MainActivity : AppCompatActivity() {
         }
 
         viewModel.isStreaming.observe(this) {
+            val isRecording = it && viewModel.recordLocally.value == true
             val text = when {
                 it && viewModel.recordLocally.value == true && viewModel.streamLive.value == true -> "Stop Recording and Streaming"
-                it && viewModel.recordLocally.value == true -> "Stop Recording"
+                it && viewModel.recordLocally.value == true -> "Stop Record"
                 it && viewModel.streamLive.value == true -> "Stop Streaming"
-                else -> "Start"
+                else -> "Record"
             }
             binding.controlPanel.streamButton.text = text
+            
+            // Update recording indicator inside the button
+            updateRecordingIndicator()
         }
     }
 
@@ -306,7 +388,22 @@ class MainActivity : AppCompatActivity() {
                     it.setSurfaceProvider(binding.cameraPreview.surfaceProvider)
                 }
 
-            val recorder = Recorder.Builder().build()
+            // Get video quality from ViewModel
+            val quality = when (viewModel.videoQuality.value) {
+                ScoreboardViewModel.VideoQuality.SD -> Quality.SD
+                ScoreboardViewModel.VideoQuality.HD -> Quality.HD
+                ScoreboardViewModel.VideoQuality.FHD -> Quality.FHD
+                ScoreboardViewModel.VideoQuality.UHD -> Quality.UHD
+                else -> Quality.FHD
+            }
+            val qualitySelector = QualitySelector.fromOrderedList(
+                listOf(quality),
+                androidx.camera.video.FallbackStrategy.lowerQualityOrHigherThan(quality)
+            )
+            
+            val recorder = Recorder.Builder()
+                .setQualitySelector(qualitySelector)
+                .build()
             val videoCaptureInstance = VideoCapture.withOutput(recorder)
             videoCapture = videoCaptureInstance
 
@@ -404,7 +501,12 @@ class MainActivity : AppCompatActivity() {
                 .addEffect(overlayEffect)
                 .build()
 
-            val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
+            // Get camera selection from ViewModel
+            val cameraSelector = if (viewModel.useFrontCamera.value == true) {
+                CameraSelector.DEFAULT_FRONT_CAMERA
+            } else {
+                CameraSelector.DEFAULT_BACK_CAMERA
+            }
 
             try {
                 cameraProviderInstance.unbindAll()

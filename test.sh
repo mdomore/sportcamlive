@@ -19,3 +19,4 @@ fi
 ./gradlew test --stacktrace "$@"
 
 
+
