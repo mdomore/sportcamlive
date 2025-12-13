@@ -44,6 +44,10 @@ class MainActivity : AppCompatActivity() {
     private var videoCapture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null
     private var cameraProvider: ProcessCameraProvider? = null
+    
+    // Cached dimensions for overlay drawing (position is fixed at top-left)
+    private var overlayWidth: Int = 0
+    private var overlayHeight: Int = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -89,6 +93,10 @@ class MainActivity : AppCompatActivity() {
             binding.scoreboardOverlay.teamBScore.text = "0"
             binding.scoreboardOverlay.timerText.text = "00:00"
             
+            // Update control panel labels
+            binding.controlPanel.teamALabel.text = teamANameValue
+            binding.controlPanel.teamBLabel.text = teamBNameValue
+            
             // Make sure text is visible
             binding.scoreboardOverlay.teamAName.visibility = View.VISIBLE
             binding.scoreboardOverlay.teamBName.visibility = View.VISIBLE
@@ -115,6 +123,10 @@ class MainActivity : AppCompatActivity() {
             cameraProvider = null
             videoCapture = null
             
+            // Reset cached overlay dimensions
+            overlayWidth = 0
+            overlayHeight = 0
+            
             // Recreate binding with new layout
             binding = ActivityMainBinding.inflate(layoutInflater)
             setContentView(binding.root)
@@ -128,11 +140,18 @@ class MainActivity : AppCompatActivity() {
             
             // Re-initialize scoreboard values
             binding.scoreboardOverlay.root.post {
-                binding.scoreboardOverlay.teamAName.text = viewModel.teamAName.value ?: "Team A"
-                binding.scoreboardOverlay.teamBName.text = viewModel.teamBName.value ?: "Team B"
+                val teamANameValue = viewModel.teamAName.value ?: "Team A"
+                val teamBNameValue = viewModel.teamBName.value ?: "Team B"
+                
+                binding.scoreboardOverlay.teamAName.text = teamANameValue
+                binding.scoreboardOverlay.teamBName.text = teamBNameValue
                 binding.scoreboardOverlay.teamAScore.text = (viewModel.teamAScore.value ?: 0).toString()
                 binding.scoreboardOverlay.teamBScore.text = (viewModel.teamBScore.value ?: 0).toString()
                 binding.scoreboardOverlay.timerText.text = viewModel.timerText.value ?: "00:00"
+                
+                // Update control panel labels
+                binding.controlPanel.teamALabel.text = teamANameValue
+                binding.controlPanel.teamBLabel.text = teamBNameValue
                 
                 // Make sure text is visible
                 binding.scoreboardOverlay.teamAName.visibility = View.VISIBLE
@@ -194,6 +213,7 @@ class MainActivity : AppCompatActivity() {
 
         recording = videoCapture.output
             .prepareRecording(this, mediaStoreOutputOptions)
+            .withAudioEnabled()
             .start(ContextCompat.getMainExecutor(this)) { recordEvent ->
                 when (recordEvent) {
                     is VideoRecordEvent.Start -> {
@@ -240,11 +260,15 @@ class MainActivity : AppCompatActivity() {
         viewModel.teamAName.observe(this) { name ->
             binding.scoreboardOverlay.teamAName.text = name
             binding.scoreboardOverlay.teamAName.visibility = View.VISIBLE
+            // Update control panel label
+            binding.controlPanel.teamALabel.text = name
             Log.d(TAG, "Team A name updated: $name")
         }
         viewModel.teamBName.observe(this) { name ->
             binding.scoreboardOverlay.teamBName.text = name
             binding.scoreboardOverlay.teamBName.visibility = View.VISIBLE
+            // Update control panel label
+            binding.controlPanel.teamBLabel.text = name
             Log.d(TAG, "Team B name updated: $name")
         }
         viewModel.teamALogoUri.observe(this) { uri ->
@@ -302,33 +326,68 @@ class MainActivity : AppCompatActivity() {
                 errorConsumer // errorListener
             )
             
+            // Cache the scoreboard size once when camera starts (position is fixed)
+            scoreboardView.post {
+                // Measure the view to get its dimensions
+                scoreboardView.measure(
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+                )
+                overlayWidth = scoreboardView.measuredWidth
+                overlayHeight = scoreboardView.measuredHeight
+                
+                // If still not measured, use actual width/height
+                if (overlayWidth == 0) overlayWidth = scoreboardView.width
+                if (overlayHeight == 0) overlayHeight = scoreboardView.height
+                
+                Log.d(TAG, "Cached overlay size: w=$overlayWidth, h=$overlayHeight")
+            }
+            
             // Set up drawing listener to composite the scoreboard onto video frames
             overlayEffect.setOnDrawListener { frame ->
                 try {
                     val canvas = frame.overlayCanvas
                     if (canvas != null) {
-                        // Ensure the scoreboard view is measured
-                        scoreboardView.measure(
-                            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
-                            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-                        )
-                        scoreboardView.layout(0, 0, scoreboardView.measuredWidth, scoreboardView.measuredHeight)
+                        // Get current view dimensions - use actual width/height if available
+                        var drawWidth = scoreboardView.width
+                        var drawHeight = scoreboardView.height
                         
-                        if (scoreboardView.width > 0 && scoreboardView.height > 0) {
-                            // Capture the scoreboard view as a bitmap
-                            val bitmap = Bitmap.createBitmap(
-                                scoreboardView.width,
-                                scoreboardView.height,
-                                Bitmap.Config.ARGB_8888
-                            )
-                            val viewCanvas = Canvas(bitmap)
-                            scoreboardView.draw(viewCanvas)
-                            
-                            // Draw the bitmap onto the video frame canvas at top-left position
-                            // Position: 16dp margin from top and left (convert to pixels)
+                        // If view not yet measured, use cached dimensions or measure
+                        if (drawWidth <= 0 || drawHeight <= 0) {
+                            if (overlayWidth > 0 && overlayHeight > 0) {
+                                drawWidth = overlayWidth
+                                drawHeight = overlayHeight
+                            } else {
+                                // Measure the view without affecting its layout
+                                scoreboardView.measure(
+                                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+                                )
+                                drawWidth = scoreboardView.measuredWidth
+                                drawHeight = scoreboardView.measuredHeight
+                            }
+                        }
+                        
+                        if (drawWidth > 0 && drawHeight > 0) {
+                            // Use the view's current position for drawing
+                            // We'll draw it at a fixed position on the video canvas
                             val marginPx = (16 * resources.displayMetrics.density).toInt()
-                            canvas.drawBitmap(bitmap, marginPx.toFloat(), marginPx.toFloat(), null)
-                            bitmap.recycle()
+                            
+                            // Save canvas state
+                            val saveCount = canvas.save()
+                            
+                            // Translate canvas to the fixed overlay position
+                            canvas.translate(marginPx.toFloat(), marginPx.toFloat())
+                            
+                            // Clip to the scoreboard dimensions to prevent overflow
+                            canvas.clipRect(0f, 0f, drawWidth.toFloat(), drawHeight.toFloat())
+                            
+                            // Draw the view directly to the canvas at the translated position
+                            // This avoids needing to layout the view at (0,0)
+                            scoreboardView.draw(canvas)
+                            
+                            // Restore canvas state
+                            canvas.restoreToCount(saveCount)
                         }
                     }
                     true

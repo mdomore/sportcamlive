@@ -2,6 +2,8 @@ package com.sportcam.live.ui
 
 import android.net.Uri
 import android.os.CountDownTimer
+import android.os.Handler
+import android.os.Looper
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
@@ -35,7 +37,9 @@ class ScoreboardViewModel : ViewModel() {
     val teamBLogoUri: LiveData<Uri?> = _teamBLogoUri
 
     // Timer
-    private var timer: CountDownTimer? = null
+    private var countDownTimer: CountDownTimer? = null
+    private var countUpHandler: Handler? = null
+    private var countUpRunnable: Runnable? = null
     private val _timerText = MutableLiveData("00:00")
     val timerText: LiveData<String> = _timerText
     private val _isTimerRunning = MutableLiveData(false)
@@ -54,8 +58,13 @@ class ScoreboardViewModel : ViewModel() {
     val isStreaming: LiveData<Boolean> = _isStreaming
 
     fun setSport(sport: SportType) {
+        pauseTimer()
         _sport.value = sport
-        timeRemaining = sport.timerDuration
+        if (sport == SportType.SOCCER) {
+            timeRemaining = 0 // Start from 00:00 for soccer
+        } else {
+            timeRemaining = sport.timerDuration
+        }
         updateTimerText()
     }
 
@@ -110,28 +119,55 @@ class ScoreboardViewModel : ViewModel() {
 
     fun resetTimer() {
         pauseTimer()
-        timeRemaining = _sport.value?.timerDuration ?: 0
+        val currentSport = _sport.value
+        if (currentSport == SportType.SOCCER) {
+            timeRemaining = 0 // Reset to 00:00 for soccer
+        } else {
+            timeRemaining = currentSport?.timerDuration ?: 0
+        }
         updateTimerText()
     }
 
     private fun startTimer() {
         _isTimerRunning.value = true
-        timer = object : CountDownTimer(timeRemaining, 1000) {
-            override fun onTick(millisUntilFinished: Long) {
-                timeRemaining = millisUntilFinished
-                updateTimerText()
+        val currentSport = _sport.value
+        
+        if (currentSport == SportType.SOCCER) {
+            // Count up timer for soccer
+            countUpHandler = Handler(Looper.getMainLooper())
+            countUpRunnable = object : Runnable {
+                override fun run() {
+                    if (_isTimerRunning.value == true) {
+                        timeRemaining += 1000 // Increment by 1 second
+                        updateTimerText()
+                        countUpHandler?.postDelayed(this, 1000)
+                    }
+                }
             }
+            countUpHandler?.post(countUpRunnable!!)
+        } else {
+            // Count down timer for other sports
+            countDownTimer = object : CountDownTimer(timeRemaining, 1000) {
+                override fun onTick(millisUntilFinished: Long) {
+                    timeRemaining = millisUntilFinished
+                    updateTimerText()
+                }
 
-            override fun onFinish() {
-                _isTimerRunning.value = false
-                // Handle timer finish (e.g., end of period)
-            }
-        }.start()
+                override fun onFinish() {
+                    _isTimerRunning.value = false
+                    // Handle timer finish (e.g., end of period)
+                }
+            }.start()
+        }
     }
 
     private fun pauseTimer() {
         _isTimerRunning.value = false
-        timer?.cancel()
+        countDownTimer?.cancel()
+        countDownTimer = null
+        countUpRunnable?.let { countUpHandler?.removeCallbacks(it) }
+        countUpRunnable = null
+        countUpHandler = null
     }
 
     private fun updateTimerText() {
@@ -146,5 +182,10 @@ class ScoreboardViewModel : ViewModel() {
 
     fun stopStream() {
         _isStreaming.value = false
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        pauseTimer()
     }
 }
